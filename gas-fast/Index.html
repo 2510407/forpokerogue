@@ -1,0 +1,101 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><style>
+html,body{margin:0;background:#171b27;color:#eee;font:15px system-ui}
+#gasBoot{position:fixed;inset:0;display:grid;place-content:center;padding:24px;text-align:center;background:#171b27;z-index:2147483647}
+#gasBoot h1{font-size:28px;margin:0 0 12px}#gasBoot p{color:#b7c4dd;max-width:640px;overflow-wrap:anywhere}
+#gasBoot button{background:#415b92;color:white;border:0;padding:12px;border-radius:8px;cursor:pointer}
+#gasBoot pre{white-space:pre-wrap;max-height:35vh;overflow:auto;text-align:left;font-size:12px}
+</style></head><body><div id="gasBoot"><h1>PokéRogue GAS</h1><small>v0.3 · Fast Loader</small><p id="gasStatus">Drive에서 게임 데이터를 불러옵니다.</p><button id="gasStart">게임 시작</button><button id="gasInstall" style="margin-top:8px">Drive 게임 팩 설치</button><pre id="gasErrors"></pre></div><script>
+(() => {
+'use strict';
+const boot=document.getElementById('gasBoot'), status=document.getElementById('gasStatus'), start=document.getElementById('gasStart'), errors=document.getElementById('gasErrors');
+const root=new URL('/__pr__/',location.origin), nativeFetch=window.fetch.bind(window), packs=new Map(), urls=new Map();
+let manifest, active=0;const queue=[];
+function log(e){console.error(e);errors.textContent=String(e?.stack||e).slice(0,4000)}
+function rpc(name,...args){return new Promise((resolve,reject)=>{queue.push(()=>{active++;google.script.run.withSuccessHandler(v=>{active--;pump();resolve(v)}).withFailureHandler(e=>{active--;pump();reject(new Error(e.message||String(e)))})[name](...args)});pump()})}
+function pump(){while(active<5&&queue.length)queue.shift()()}
+// Keep network requests deduplicated, even if the memory cache becomes full.
+const pendingPacks=new Map();
+let cacheKey='', diskPromise=null, localHits=0, driveHits=0;
+function disk(){
+ if(!diskPromise)diskPromise=new Promise(resolve=>{
+  try{
+   const req=indexedDB.open('gas-pack-cache-v3',1);
+   req.onupgradeneeded=()=>{const db=req.result;const s=db.createObjectStore('packs',{keyPath:'key'});s.createIndex('time','time')};
+   req.onsuccess=()=>{const db=req.result;db.onversionchange=()=>db.close();resolve(db)};
+   req.onerror=req.onblocked=()=>resolve(null);
+  }catch{resolve(null)}
+ });
+ return diskPromise;
+}
+async function diskRead(n){
+ try{
+  const db=await disk();if(!db)return null;
+  return await new Promise(resolve=>{
+   const tx=db.transaction('packs','readonly'), req=tx.objectStore('packs').get(cacheKey+':'+n);
+   req.onsuccess=()=>resolve(typeof req.result?.data==='string'?req.result.data:null);
+   req.onerror=()=>resolve(null);
+   tx.onabort=()=>resolve(null);
+  });
+ }catch{return null}
+}
+async function diskWrite(n,data){
+ try{
+  const db=await disk();if(!db)return;
+  const tx=db.transaction('packs','readwrite'), s=tx.objectStore('packs');
+  s.put({key:cacheKey+':'+n,data,time:Date.now()});
+  const count=s.count();
+  count.onsuccess=()=>{let excess=count.result-64;if(excess<=0)return;
+   const cursor=s.index('time').openCursor();
+   cursor.onsuccess=()=>{const c=cursor.result;if(!c||excess<=0)return;c.delete();excess--;c.continue()};
+  };
+  tx.onerror=()=>{};tx.onabort=()=>{};
+ }catch{}
+}
+function getPack(n){
+ if(packs.has(n)){const value=packs.get(n);packs.delete(n);packs.set(n,value);return Promise.resolve(value)}
+ if(pendingPacks.has(n))return pendingPacks.get(n);
+ const job=(async()=>{
+  let value=await diskRead(n);
+  if(value===null){value=await rpc('getPack',n);driveHits++;void diskWrite(n,value)}
+  else localHits++;
+  packs.set(n,value);while(packs.size>24)packs.delete(packs.keys().next().value);
+  return value;
+ })().finally(()=>pendingPacks.delete(n));
+ pendingPacks.set(n,job);return job;
+}
+function pathOf(input,base=root){try{const u=new URL(input instanceof Request?input.url:String(input),base);if(u.origin!==root.origin)return null;let p=decodeURIComponent(u.pathname);p=p.startsWith('/__pr__/')?p.slice(8):p.replace(/^\//,'');return Object.hasOwn(manifest.files,p)?p:null}catch{return null}}
+function resolvePath(value,owner='index.html'){return pathOf(value,new URL(owner,root))||pathOf(value,root)}
+async function bytes(p){const rec=manifest.files[p];if(!rec)throw new Error('게임 파일 없음: '+p);const pieces=await Promise.all(rec.parts.map(async ([n,o,l])=>(await getPack(n)).slice(o,o+l)));const raw=atob(pieces.join(''));const a=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)a[i]=raw.charCodeAt(i);return a}
+async function text(p){return new TextDecoder().decode(await bytes(p))}
+function blobUrl(p){if(!urls.has(p)){const promise=bytes(p).then(a=>URL.createObjectURL(new Blob([a],{type:manifest.files[p].mime}))).catch(e=>{urls.delete(p);throw e});urls.set(p,promise)}return urls.get(p)}
+async function css(source,owner){const rx=/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)/g;let out='',last=0;for(const m of source.matchAll(rx)){out+=source.slice(last,m.index);const p=resolvePath((m[1]??m[2]??m[3]).trim(),owner);out+=p?'url("'+await blobUrl(p)+'")':m[0];last=m.index+m[0].length}return out+source.slice(last)}
+function installBridge(){
+ const base=document.createElement('base');base.href=root.href;document.head.prepend(base);
+ window.fetch=async function(input,init){const p=pathOf(input);if(!p)return nativeFetch(input,init);if(init?.signal?.aborted)throw new DOMException('Aborted','AbortError');return nativeFetch(await blobUrl(p),{signal:init?.signal})};
+ const X=XMLHttpRequest.prototype,open=X.open,send=X.send,abort=X.abort,header=X.setRequestHeader,override=X.overrideMimeType,state=new WeakMap();
+ X.open=function(method,url,async=true,...rest){const p=pathOf(url);state.set(this,{p,method,async,rest,headers:[],cancelled:false});return open.call(this,method,p?new URL(p,root).href:url,async,...rest)};
+ X.setRequestHeader=function(k,v){const s=state.get(this);if(s?.p)s.headers.push([k,v]);return header.call(this,k,v)};
+ X.overrideMimeType=function(v){const s=state.get(this);if(s?.p)s.mime=v;return override.call(this,v)};
+ X.abort=function(){const s=state.get(this);if(s)s.cancelled=true;return abort.call(this)};
+ X.send=function(body){const s=state.get(this);if(!s?.p)return send.call(this,body);if(!s.async)throw new Error('동기 XHR 미지원');const type=this.responseType,t=this.timeout,cred=this.withCredentials;blobUrl(s.p).then(u=>{if(s.cancelled||state.get(this)!==s)return;open.call(this,s.method,u,true);this.responseType=type;this.timeout=t;this.withCredentials=cred;if(s.mime)override.call(this,s.mime);for(const h of s.headers)header.call(this,...h);send.call(this,body)}).catch(e=>{log(e);this.dispatchEvent(new ProgressEvent('error'));this.dispatchEvent(new ProgressEvent('loadend'))})};
+ function patch(Proto,key){const d=Object.getOwnPropertyDescriptor(Proto,key);if(!d?.set||!d.configurable)return;const ticket=new WeakMap();Object.defineProperty(Proto,key,{...d,set(value){const i=(ticket.get(this)||0)+1;ticket.set(this,i);const p=pathOf(value);if(!p){d.set.call(this,value);return}blobUrl(p).then(u=>{if(ticket.get(this)===i)d.set.call(this,u)}).catch(e=>{log(e);this.dispatchEvent(new Event('error'))})}})}
+ patch(HTMLImageElement.prototype,'src');patch(HTMLMediaElement.prototype,'src');patch(HTMLSourceElement.prototype,'src');
+ const set=Element.prototype.setAttribute;Element.prototype.setAttribute=function(k,v){if(k.toLowerCase()==='src'&&(this instanceof HTMLImageElement||this instanceof HTMLMediaElement||this instanceof HTMLSourceElement)&&pathOf(v)){this.src=v;return}return set.call(this,k,v)};
+ const link=Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype,'href');if(link?.set&&link.configurable)Object.defineProperty(HTMLLinkElement.prototype,'href',{...link,set(v){const p=pathOf(v);if(!p)return link.set.call(this,v);(p.endsWith('.css')?text(p).then(t=>css(t,p)).then(t=>URL.createObjectURL(new Blob([t],{type:'text/css'}))):blobUrl(p)).then(u=>link.set.call(this,u)).catch(log)}});
+}
+async function run(){start.disabled=true;status.textContent='파일 목록 확인 중…';const info=await rpc('getManifestInfo');cacheKey=info.cacheKey;manifest=JSON.parse(info.manifest);if(manifest.format!==1||!manifest.entry)throw new Error('지원되지 않는 게임 팩');
+ const imports={};let done=0;const modules=manifest.modules;
+ // Fetch independent engine packs concurrently; the RPC queue caps concurrency at five.
+ await Promise.all(modules.map(async p=>{imports['pr-gas/'+p]=await blobUrl(p);status.textContent='게임 엔진 '+(++done)+'/'+modules.length+' · 캐시 '+localHits+' / Drive '+driveHits}));
+ const map=document.createElement('script');map.type='importmap';map.textContent=JSON.stringify({imports});document.head.append(map);
+ installBridge();const shell=new DOMParser().parseFromString(await text('index.html'),'text/html');
+ for(const el of shell.head.querySelectorAll('style')){const s=document.createElement('style');s.textContent=await css(el.textContent,'index.html');document.head.append(s)}
+ for(const p of manifest.css){const s=document.createElement('style');s.textContent=await css(await text(p),p);document.head.append(s)}
+ shell.body.querySelectorAll('script').forEach(e=>e.remove());for(const child of [...shell.body.children])document.body.insertBefore(document.importNode(child,true),boot);
+ status.textContent='원본 게임 시작 중…';await import(imports['pr-gas/'+manifest.entry]);boot.remove()
+}
+const install=document.getElementById('gasInstall');install.addEventListener('click',async()=>{install.disabled=true;start.disabled=true;try{status.textContent='Drive 게임 팩 설치 중…';for(;;){const r=await rpc('installNext');status.textContent='설치 '+r.part+'/'+r.total+' · 다음 팩 처리 중…';if(r.done){status.textContent='설치 완료. 게임 시작을 누르세요.';break}}}catch(e){log(e);status.textContent='설치 중단: '+e.message}finally{install.disabled=false;start.disabled=false}});
+start.addEventListener('click',()=>run().catch(e=>{log(e);status.textContent='시작 실패. 아래 오류를 확인한 뒤 페이지를 새로고침하세요.'}));
+window.addEventListener('error',e=>log(e.error||e.message));window.addEventListener('unhandledrejection',e=>log(e.reason));
+})();
+</script></body></html>
