@@ -39,10 +39,236 @@ jobs:
           git -C upstream submodule status > output/upstream-submodules.txt
           if [ -f upstream/LICENSE ]; then cp upstream/LICENSE output/UPSTREAM-LICENSE; fi
           du -sh output
+      - name: Prepare small transferable bundles
+        run: |
+          python kit/split.py output
       - uses: actions/upload-artifact@v4
         with:
-          name: Pokerogue-GAS
-          path: output/
-          compression-level: 0
+          name: GAS-setup
+          path: bundles/setup/
+          compression-level: 6
           retention-days: 3
-          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-00
+          path: bundles/part-00/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-01
+          path: bundles/part-01/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-02
+          path: bundles/part-02/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-03
+          path: bundles/part-03/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-04
+          path: bundles/part-04/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-05
+          path: bundles/part-05/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-06
+          path: bundles/part-06/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-07
+          path: bundles/part-07/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-08
+          path: bundles/part-08/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-09
+          path: bundles/part-09/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-10
+          path: bundles/part-10/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-11
+          path: bundles/part-11/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-12
+          path: bundles/part-12/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-13
+          path: bundles/part-13/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-14
+          path: bundles/part-14/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-15
+          path: bundles/part-15/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-16
+          path: bundles/part-16/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-17
+          path: bundles/part-17/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-18
+          path: bundles/part-18/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-19
+          path: bundles/part-19/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-20
+          path: bundles/part-20/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-21
+          path: bundles/part-21/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-22
+          path: bundles/part-22/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-23
+          path: bundles/part-23/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-24
+          path: bundles/part-24/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-25
+          path: bundles/part-25/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-26
+          path: bundles/part-26/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-27
+          path: bundles/part-27/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-28
+          path: bundles/part-28/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-29
+          path: bundles/part-29/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-30
+          path: bundles/part-30/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GAS-part-31
+          path: bundles/part-31/
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: ignore
