@@ -4,7 +4,7 @@ html,body{margin:0;background:#171b27;color:#eee;font:15px system-ui}
 #gasBoot h1{font-size:28px;margin:0 0 12px}#gasBoot p{color:#b7c4dd;max-width:640px;overflow-wrap:anywhere}
 #gasBoot button{background:#415b92;color:white;border:0;padding:12px;border-radius:8px;cursor:pointer}
 #gasBoot pre{white-space:pre-wrap;max-height:35vh;overflow:auto;text-align:left;font-size:12px}
-</style></head><body><div id="gasBoot"><h1>PokéRogue GAS</h1><small>v0.3.1 · Module Fix</small><p id="gasStatus">Drive에서 게임 데이터를 불러옵니다.</p><button id="gasStart">게임 시작</button><button id="gasInstall" style="margin-top:8px">Drive 게임 팩 설치</button><pre id="gasErrors"></pre></div><!-- Bundled parser: Acorn (MIT License)
+</style></head><body><div id="gasBoot"><h1>PokéRogue GAS</h1><small>v0.3.2 · Asset Fix</small><p id="gasStatus">Drive에서 게임 데이터를 불러옵니다.</p><button id="gasStart">게임 시작</button><button id="gasInstall" style="margin-top:8px">Drive 게임 팩 설치</button><pre id="gasErrors"></pre></div><!-- Bundled parser: Acorn (MIT License)
 Copyright (C) 2012-2022 by various contributors (see AUTHORS)
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -730,11 +730,91 @@ function getPack(n){
  pendingPacks.set(n,job);return job;
 }
 function pathOf(input,base=root){try{const u=new URL(input instanceof Request?input.url:String(input),base);if(u.origin!==root.origin)return null;let p=decodeURIComponent(u.pathname);p=p.startsWith('/__pr__/')?p.slice(8):p.replace(/^\//,'');return Object.hasOwn(manifest.files,p)?p:null}catch{return null}}
-function resolvePath(value,owner='index.html'){return pathOf(value,new URL(owner,root))||pathOf(value,root)}
+function resolvePath(value,owner='index.html'){return pathOf(value,new URL(owner,root))||pathOf(value,root)||assetPathOf(value,new URL(owner,root))||assetPathOf(value,root)}
 async function bytes(p){const rec=manifest.files[p];if(!rec)throw new Error('게임 파일 없음: '+p);const pieces=await Promise.all(rec.parts.map(async ([n,o,l])=>(await getPack(n)).slice(o,o+l)));const raw=atob(pieces.join(''));const a=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)a[i]=raw.charCodeAt(i);return a}
 async function text(p){return new TextDecoder().decode(await bytes(p))}
 function blobUrl(p){if(!urls.has(p)){const promise=bytes(p).then(a=>URL.createObjectURL(new Blob([a],{type:manifest.files[p].mime}))).catch(e=>{urls.delete(p);throw e});urls.set(p,promise)}return urls.get(p)}
 async function css(source,owner){const rx=/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)/g;let out='',last=0;for(const m of source.matchAll(rx)){out+=source.slice(last,m.index);const p=resolvePath((m[1]??m[2]??m[3]).trim(),owner);out+=p?'url("'+await blobUrl(p)+'")':m[0];last=m.index+m[0].length}return out+source.slice(last)}
+
+
+const graphicExt=/\.(?:png|jpe?g|webp|avif|gif|svg|bmp|ico|dds|ktx2|json|xml|fnt|atlas|woff2?|ttf|otf|css|bin|wasm)$/i;
+const rasterExt=/\.(?:png|jpe?g|webp|avif)$/i;
+let assetAlias=new Map(), assetSuffix=new Map(), assetStem=new Map(), assetBase=new Map();
+let assetIssues=new Map(), resolvedAliases=new Map(), assetPanel, assetBadge, assetOutput, reportScheduled=false;
+function addUnique(map,key,value){
+ if(!map.has(key))map.set(key,value);
+ else if(map.get(key)!==value)map.set(key,null);
+}
+function trimAssetPrefix(path){return path.replace(/^(?:(?:__pr__|assets|public|dist|static)\/)+/i,'')}
+function assetKey(input,base=root){
+ try{
+  const u=new URL(input instanceof Request?input.url:String(input),base);
+  if(u.origin!==root.origin||!/^https?:$/.test(u.protocol))return null;
+  return decodeURIComponent(u.pathname).replace(/^\/+/,'').replace(/^(?:__pr__\/)+/,'');
+ }catch{return null}
+}
+function initAssetPaths(){
+ assetAlias=new Map();assetSuffix=new Map();assetStem=new Map();assetBase=new Map();
+ for(const p of Object.keys(manifest.files)){
+  if(!graphicExt.test(p))continue;
+  const canonical=trimAssetPrefix(p).toLowerCase(), parts=canonical.split('/');
+  addUnique(assetAlias,canonical,p);
+  if(parts.length>=2)addUnique(assetSuffix,parts.slice(-2).join('/'),p);
+  addUnique(assetBase,parts.at(-1),p);
+  if(rasterExt.test(canonical))addUnique(assetStem,canonical.replace(rasterExt,''),p);
+ }
+}
+function recordAsset(kind,path,detail=''){
+ if(!path)return;
+ const key=kind+'|'+path+'|'+detail;
+ if(!assetIssues.has(key)&&assetIssues.size>=250){return}
+ assetIssues.set(key,{kind,path,detail,count:(assetIssues.get(key)?.count||0)+1});
+ updateAssetReport();
+}
+function assetPathOf(input,base=root){
+ const exact=pathOf(input,base);
+ if(exact)return exact;
+ const request=assetKey(input,base);
+ if(!request||!graphicExt.test(request))return null;
+ const canonical=trimAssetPrefix(request).toLowerCase(), parts=canonical.split('/');
+ let target=assetAlias.get(canonical)||null;
+ if(!target&&rasterExt.test(canonical))target=assetStem.get(canonical.replace(rasterExt,''))||null;
+ if(!target&&parts.length>=2)target=assetSuffix.get(parts.slice(-2).join('/'))||null;
+ if(!target&&parts.length===1)target=assetBase.get(parts[0])||null;
+ if(target&&!resolvedAliases.has(request)&&resolvedAliases.size<200){resolvedAliases.set(request,target);updateAssetReport()}
+ return target;
+}
+function noteUnmapped(input){
+ const p=assetKey(input);
+ if(p&&graphicExt.test(p))recordAsset('팩 목록에 없음',p);
+}
+function reportText(){
+ const lines=['GAS v0.3.2 · Asset diagnostics','팩 파일 수: '+Object.keys(manifest?.files||{}).length,'경로 보정: '+resolvedAliases.size,'오류 종류: '+assetIssues.size,'캐시: '+localHits+' / Drive: '+driveHits,''];
+ for(const {kind,path,detail,count} of assetIssues.values())lines.push('['+kind+'] '+path+(detail?' · '+detail:'')+' (×'+count+')');
+ if(!assetIssues.size)lines.push('감지된 로딩 오류 없음');
+ if(resolvedAliases.size){lines.push('','[경로 보정]');for(const [a,b] of resolvedAliases)lines.push(a+' → '+b)}
+ return lines.join('\n');
+}
+function updateAssetReport(){
+ if(reportScheduled)return;
+ reportScheduled=true;
+ queueMicrotask(()=>{reportScheduled=false;if(assetBadge)assetBadge.textContent='GAS v0.3.2 · 진단 '+assetIssues.size;if(assetOutput&&assetPanel?.open)assetOutput.value=reportText()});
+}
+function installAssetDiagnostics(){
+ if(assetBadge)return;
+ assetBadge=document.createElement('button');assetBadge.type='button';assetBadge.id='gasAssetBadge';
+ assetBadge.setAttribute('aria-label','파일 로딩 진단');
+ assetBadge.style.cssText='position:fixed;top:6px;right:6px;z-index:2147483646;padding:5px 8px;border:1px solid #60708c;border-radius:6px;background:#151c2bdd;color:#dce6ff;font:11px system-ui;cursor:pointer;';
+ assetPanel=document.createElement('dialog');assetPanel.style.cssText='z-index:2147483647;width:min(720px,90vw);max-height:85vh;background:#1b2332;color:#f1f4f9;border:1px solid #8b9cbd;border-radius:12px;padding:16px;box-sizing:border-box;font:14px system-ui;';
+ const title=document.createElement('h3');title.textContent='파일 로딩 진단';
+ assetOutput=document.createElement('textarea');assetOutput.readOnly=true;assetOutput.style.cssText='box-sizing:border-box;width:100%;height:50vh;resize:vertical;background:#101623;color:#e3ebff;border:1px solid #596b87;padding:10px;font:12px monospace;white-space:pre;';
+ const copy=document.createElement('button');copy.textContent='보고서 복사';copy.type='button';
+ copy.onclick=async()=>{assetOutput.value=reportText();try{await navigator.clipboard.writeText(assetOutput.value);copy.textContent='복사됨'}catch{assetOutput.focus();assetOutput.select();copy.textContent='선택됨 · 복사하세요'}};
+ const close=document.createElement('button');close.textContent='닫기';close.type='button';close.onclick=()=>assetPanel.close();
+ assetPanel.append(title,assetOutput,copy,close);document.body.append(assetBadge,assetPanel);
+ assetBadge.onclick=()=>{assetOutput.value=reportText();assetPanel.showModal()};
+ updateAssetReport();
+}
 
 let moduleSet=new Set(), uniqueModules=new Map(), moduleUrls=Object.create(null), gasParser;
 async function loadModuleParser(){
@@ -814,31 +894,99 @@ async function moduleBlob(p){
  moduleUrls[p]=url;return url;
 }
 
+
 function installBridge(){
  const base=document.createElement('base');base.href=root.href;document.head.prepend(base);
- window.fetch=async function(input,init){const p=pathOf(input);if(!p)return nativeFetch(input,init);if(init?.signal?.aborted)throw new DOMException('Aborted','AbortError');return nativeFetch(await blobUrl(p),{signal:init?.signal})};
+ const logicalUrl=p=>new URL(p,root).href;
+ function responseAt(response,p){try{Object.defineProperty(response,'url',{configurable:true,value:logicalUrl(p)})}catch{}return response}
+ window.fetch=async function(input,init){
+  const p=assetPathOf(input);
+  if(!p){noteUnmapped(input);return nativeFetch(input,init)}
+  const signal=init?.signal??(input instanceof Request?input.signal:undefined);
+  if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+  try{return responseAt(await nativeFetch(await blobUrl(p),{signal}),p)}
+  catch(e){if(e?.name!=='AbortError')recordAsset('fetch 실패',p,e?.name||'Error');throw e}
+ };
  const X=XMLHttpRequest.prototype,open=X.open,send=X.send,abort=X.abort,header=X.setRequestHeader,override=X.overrideMimeType,state=new WeakMap();
- X.open=function(method,url,async=true,...rest){const p=pathOf(url);state.set(this,{p,method,async,rest,headers:[],cancelled:false});return open.call(this,method,p?new URL(p,root).href:url,async,...rest)};
+ const responseURL=Object.getOwnPropertyDescriptor(X,'responseURL');
+ if(responseURL?.get&&responseURL.configurable)Object.defineProperty(X,'responseURL',{...responseURL,get(){const u=responseURL.get.call(this),s=state.get(this);return u&&s?.p?logicalUrl(s.p):u}});
+ X.open=function(method,url,async=true,...rest){const p=assetPathOf(url);if(!p)noteUnmapped(url);state.set(this,{p,method,async,rest,headers:[],cancelled:false});return open.call(this,method,p?logicalUrl(p):url,async,...rest)};
  X.setRequestHeader=function(k,v){const s=state.get(this);if(s?.p)s.headers.push([k,v]);return header.call(this,k,v)};
  X.overrideMimeType=function(v){const s=state.get(this);if(s?.p)s.mime=v;return override.call(this,v)};
  X.abort=function(){const s=state.get(this);if(s)s.cancelled=true;return abort.call(this)};
- X.send=function(body){const s=state.get(this);if(!s?.p)return send.call(this,body);if(!s.async)throw new Error('동기 XHR 미지원');const type=this.responseType,t=this.timeout,cred=this.withCredentials;blobUrl(s.p).then(u=>{if(s.cancelled||state.get(this)!==s)return;open.call(this,s.method,u,true);this.responseType=type;this.timeout=t;this.withCredentials=cred;if(s.mime)override.call(this,s.mime);for(const h of s.headers)header.call(this,...h);send.call(this,body)}).catch(e=>{log(e);this.dispatchEvent(new ProgressEvent('error'));this.dispatchEvent(new ProgressEvent('loadend'))})};
- function patch(Proto,key){const d=Object.getOwnPropertyDescriptor(Proto,key);if(!d?.set||!d.configurable)return;const ticket=new WeakMap();Object.defineProperty(Proto,key,{...d,set(value){const i=(ticket.get(this)||0)+1;ticket.set(this,i);const p=pathOf(value);if(!p){d.set.call(this,value);return}blobUrl(p).then(u=>{if(ticket.get(this)===i)d.set.call(this,u)}).catch(e=>{log(e);this.dispatchEvent(new Event('error'))})}})}
- patch(HTMLImageElement.prototype,'src');patch(HTMLMediaElement.prototype,'src');patch(HTMLSourceElement.prototype,'src');
- const set=Element.prototype.setAttribute;Element.prototype.setAttribute=function(k,v){if(k.toLowerCase()==='src'&&(this instanceof HTMLImageElement||this instanceof HTMLMediaElement||this instanceof HTMLSourceElement)&&pathOf(v)){this.src=v;return}return set.call(this,k,v)};
- const link=Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype,'href');if(link?.set&&link.configurable)Object.defineProperty(HTMLLinkElement.prototype,'href',{...link,set(v){const p=pathOf(v);if(!p)return link.set.call(this,v);(p.endsWith('.css')?text(p).then(t=>css(t,p)).then(t=>URL.createObjectURL(new Blob([t],{type:'text/css'}))):blobUrl(p)).then(u=>link.set.call(this,u)).catch(log)}});
+ X.send=function(body){
+  const s=state.get(this);if(!s?.p)return send.call(this,body);
+  if(!s.async)throw new Error('동기 XHR 미지원');
+  const type=this.responseType,t=this.timeout,cred=this.withCredentials;
+  blobUrl(s.p).then(u=>{
+   if(s.cancelled||state.get(this)!==s)return;
+   open.call(this,s.method,u,true);this.responseType=type;this.timeout=t;this.withCredentials=cred;
+   if(s.mime)override.call(this,s.mime);for(const h of s.headers)header.call(this,...h);
+   this.addEventListener('error',()=>{if(state.get(this)===s&&!s.cancelled)recordAsset('XHR 실패',s.p)},{once:true});
+   this.addEventListener('timeout',()=>{if(state.get(this)===s&&!s.cancelled)recordAsset('XHR 시간 초과',s.p)},{once:true});
+   send.call(this,body);
+  }).catch(e=>{if(s.cancelled||state.get(this)!==s)return;recordAsset('팩 읽기 실패',s.p,e?.name||'Error');log(e);this.dispatchEvent(new ProgressEvent('error'));this.dispatchEvent(new ProgressEvent('loadend'))});
+ };
+ const imagePending=new WeakMap(), mediaPending=new WeakMap();
+ function patch(Proto,key,pending){
+  const d=Object.getOwnPropertyDescriptor(Proto,key);if(!d?.set||!d.configurable)return;
+  const ticket=new WeakMap();
+  Object.defineProperty(Proto,key,{...d,set(value){
+   const i=(ticket.get(this)||0)+1;ticket.set(this,i);
+   const p=assetPathOf(value);
+   if(!p){pending?.delete(this);noteUnmapped(value);d.set.call(this,value);return}
+   const job=blobUrl(p).then(u=>{
+    if(ticket.get(this)!==i)return;
+    this.addEventListener('error',()=>{if(ticket.get(this)===i)recordAsset('이미지/미디어 디코딩 실패',p)},{once:true});
+    d.set.call(this,u);
+   });
+   pending?.set(this,job);
+   job.catch(e=>{if(ticket.get(this)===i){recordAsset('팩 읽기 실패',p,e?.name||'Error');log(e);this.dispatchEvent(new Event('error'))}});
+  }});
+ }
+ patch(HTMLImageElement.prototype,'src',imagePending);
+ patch(HTMLMediaElement.prototype,'src',mediaPending);
+ patch(HTMLSourceElement.prototype,'src',null);
+ if(window.HTMLVideoElement)patch(HTMLVideoElement.prototype,'poster',null);
+ const decode=HTMLImageElement.prototype.decode;
+ if(decode)HTMLImageElement.prototype.decode=function(){const job=imagePending.get(this);return job?job.then(()=>decode.call(this)):decode.call(this)};
+ const set=Element.prototype.setAttribute;
+ Element.prototype.setAttribute=function(k,v){
+  const attr=String(k).toLowerCase();
+  if(attr==='src'&&(this instanceof HTMLImageElement||this instanceof HTMLMediaElement||this instanceof HTMLSourceElement)){if(assetPathOf(v)){this.src=v;return}noteUnmapped(v)}
+  if(attr==='poster'&&window.HTMLVideoElement&&this instanceof HTMLVideoElement&&assetPathOf(v)){this.poster=v;return}
+  if(attr==='href'&&this instanceof HTMLLinkElement&&assetPathOf(v)){this.href=v;return}
+  return set.call(this,k,v);
+ };
+ const link=Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype,'href');
+ if(link?.set&&link.configurable)Object.defineProperty(HTMLLinkElement.prototype,'href',{...link,set(v){const p=assetPathOf(v);if(!p){noteUnmapped(v);return link.set.call(this,v)}(p.endsWith('.css')?text(p).then(t=>css(t,p)).then(t=>URL.createObjectURL(new Blob([t],{type:'text/css'}))):blobUrl(p)).then(u=>link.set.call(this,u)).catch(e=>{recordAsset('링크 로딩 실패',p,e?.name||'Error');log(e)})}});
+ // Resources imported from the HTML shell can bypass JS property setters.
+ async function prepareShell(rootNode){
+  const nodes=[rootNode,...rootNode.querySelectorAll('[src],[poster],link[href],[style]')];
+  await Promise.all(nodes.map(async el=>{
+   for(const name of ['src','poster',...(el.tagName==='LINK'?['href']:[])]){
+    if(!el.hasAttribute(name))continue;
+    const value=el.getAttribute(name),p=assetPathOf(value);
+    if(!p){noteUnmapped(value);continue}
+    try{set.call(el,name,await blobUrl(p))}catch(e){recordAsset('HTML 파일 로딩 실패',p,e?.name||'Error')}
+   }
+   if(el.hasAttribute('style'))set.call(el,'style',await css(el.getAttribute('style'),'index.html'));
+  }));
+ }
+ return prepareShell;
 }
+
 async function run(){start.disabled=true;status.textContent='파일 목록 확인 중…';const info=await rpc('getManifestInfo');cacheKey=info.cacheKey;manifest=JSON.parse(info.manifest);if(manifest.format!==1||!manifest.entry)throw new Error('지원되지 않는 게임 팩');
- status.textContent='모듈 경로 분석기 준비 중…';await loadModuleParser();initModulePaths();
+ status.textContent='모듈 경로 분석기 준비 중…';await loadModuleParser();initModulePaths();initAssetPaths();
  const imports={};let done=0;const modules=manifest.modules;
  // Fetch independent engine packs concurrently; the RPC queue caps concurrency at five.
  await Promise.all(modules.map(async p=>{imports['pr-gas/'+p]=await moduleBlob(p);status.textContent='게임 엔진 '+(++done)+'/'+modules.length+' · 캐시 '+localHits+' / Drive '+driveHits}));
  const map=document.createElement('script');map.type='importmap';map.textContent=JSON.stringify({imports});document.head.append(map);
- installBridge();const shell=new DOMParser().parseFromString(await text('index.html'),'text/html');
+ const prepareShell=installBridge();const shell=new DOMParser().parseFromString(await text('index.html'),'text/html');
  for(const el of shell.head.querySelectorAll('style')){const s=document.createElement('style');s.textContent=await css(el.textContent,'index.html');document.head.append(s)}
  for(const p of manifest.css){const s=document.createElement('style');s.textContent=await css(await text(p),p);document.head.append(s)}
- shell.body.querySelectorAll('script').forEach(e=>e.remove());for(const child of [...shell.body.children])document.body.insertBefore(document.importNode(child,true),boot);
- status.textContent='원본 게임 시작 중…';await import(imports['pr-gas/'+manifest.entry]);boot.remove()
+ shell.body.querySelectorAll('script').forEach(e=>e.remove());for(const child of [...shell.body.children]){await prepareShell(child);document.body.insertBefore(document.importNode(child,true),boot)}
+ status.textContent='원본 게임 시작 중…';await import(imports['pr-gas/'+manifest.entry]);boot.remove();installAssetDiagnostics()
 }
 const install=document.getElementById('gasInstall');install.addEventListener('click',async()=>{install.disabled=true;start.disabled=true;try{status.textContent='Drive 게임 팩 설치 중…';for(;;){const r=await rpc('installNext');status.textContent='설치 '+r.part+'/'+r.total+' · 다음 팩 처리 중…';if(r.done){status.textContent='설치 완료. 게임 시작을 누르세요.';break}}}catch(e){log(e);status.textContent='설치 중단: '+e.message}finally{install.disabled=false;start.disabled=false}});
 start.addEventListener('click',()=>run().catch(e=>{log(e);status.textContent='시작 실패. 아래 오류를 확인한 뒤 페이지를 새로고침하세요.'}));
