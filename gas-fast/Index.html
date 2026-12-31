@@ -4,7 +4,7 @@ html,body{margin:0;background:#171b27;color:#eee;font:15px system-ui}
 #gasBoot h1{font-size:28px;margin:0 0 12px}#gasBoot p{color:#b7c4dd;max-width:640px;overflow-wrap:anywhere}
 #gasBoot button{background:#415b92;color:white;border:0;padding:12px;border-radius:8px;cursor:pointer}
 #gasBoot pre{white-space:pre-wrap;max-height:35vh;overflow:auto;text-align:left;font-size:12px}
-</style></head><body><div id="gasBoot"><h1>PokéRogue GAS</h1><small>v0.4.0 · Online Engine</small><p id="gasStatus">Drive에서 게임 데이터를 불러옵니다.</p><button id="gasStart">게임 시작 (Guest)</button><button id="gasOnline" style="margin-top:8px">온라인 로그인 모드</button><button id="gasOnlineInstall" style="margin-top:8px">온라인 엔진 설치</button><button id="gasInstall" style="margin-top:8px">Drive 게임 팩 설치</button><pre id="gasErrors"></pre></div><!-- Bundled parser: Acorn (MIT License)
+</style></head><body><div id="gasBoot"><h1>PokéRogue GAS</h1><small>v0.4.1 · Online Diagnostics</small><p id="gasStatus">Drive에서 게임 데이터를 불러옵니다.</p><button id="gasStart">게임 시작 (Guest)</button><button id="gasOnline" style="margin-top:8px">온라인 로그인 모드</button><button id="gasOnlineInstall" style="margin-top:8px">온라인 엔진 설치</button><button id="gasConnectCheck" style="margin-top:8px">공식 서버 연결 진단</button><button id="gasInstall" style="margin-top:8px">Drive 게임 팩 설치</button><pre id="gasErrors"></pre></div><!-- Bundled parser: Acorn (MIT License)
 Copyright (C) 2012-2022 by various contributors (see AUTHORS)
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -803,7 +803,7 @@ function noteUnmapped(input){
  recordAsset('팩 목록에 없음',p,detail);
 }
 function reportText(){
- const lines=['GAS v0.4.0 · Asset diagnostics','팩 파일 수: '+Object.keys(manifest?.files||{}).length,'경로 보정: '+resolvedAliases.size,'오류 종류: '+assetIssues.size,'캐시: '+localHits+' / Drive: '+driveHits,''];
+ const lines=['GAS v0.4.1 · Asset diagnostics','팩 파일 수: '+Object.keys(manifest?.files||{}).length,'경로 보정: '+resolvedAliases.size,'오류 종류: '+assetIssues.size,'캐시: '+localHits+' / Drive: '+driveHits,''];
  for(const {kind,path,detail,count} of assetIssues.values())lines.push('['+kind+'] '+path+(detail?' · '+detail:'')+' (×'+count+')');
  if(!assetIssues.size)lines.push('감지된 로딩 오류 없음');
  if(resolvedAliases.size){lines.push('','[경로 보정]');for(const [a,b] of resolvedAliases)lines.push(a+' → '+b)}
@@ -812,7 +812,7 @@ function reportText(){
 function updateAssetReport(){
  if(reportScheduled)return;
  reportScheduled=true;
- queueMicrotask(()=>{reportScheduled=false;if(assetBadge)assetBadge.textContent='GAS v0.4.0 · 진단 '+assetIssues.size;if(assetOutput&&assetPanel?.open)assetOutput.value=reportText()});
+ queueMicrotask(()=>{reportScheduled=false;if(assetBadge)assetBadge.textContent='GAS v0.4.1 · 진단 '+assetIssues.size;if(assetOutput&&assetPanel?.open)assetOutput.value=reportText()});
 }
 function installAssetDiagnostics(){
  if(assetBadge)return;
@@ -1005,7 +1005,8 @@ async function run(onlineInfo=null){disableButtons(true);status.textContent='파
 }
 
 const onlineButton=document.getElementById('gasOnline'),onlineInstall=document.getElementById('gasOnlineInstall'),install=document.getElementById('gasInstall');
-const buttons=[start,onlineButton,onlineInstall,install];
+const connectCheck=document.getElementById('gasConnectCheck');
+const buttons=[start,onlineButton,onlineInstall,connectCheck,install];
 function disableButtons(value){for(const b of buttons)b.disabled=value}
 function applyOnlineManifest(info){
  const meta=JSON.parse(info.manifest);
@@ -1017,21 +1018,49 @@ function applyOnlineManifest(info){
  }
  manifest={...manifest,files:{...manifest.files,...newFiles},entry:meta.entry,modules:meta.modules,css:meta.css};
 }
-async function probeOnline(){
- status.textContent='공식 서버 연결 확인 중… (로그인 정보 전송 없음)';
- const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),12000);
+const ACCOUNT_CHECK_URL='https://api.pokerogue.net/account/info';
+async function checkApiRequest(withHeaders){
+ const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),9000);
  try{
-  // Use the browser's actual origin and normal CORS. No server proxy or credential forwarding.
-  const response=await nativeFetch('https://api.pokerogue.net/account/info',{
-   method:'GET',mode:'cors',credentials:'omit',cache:'no-store',redirect:'error',
-   headers:{'Authorization':'','Content-Type':'application/json','PKR-Client-Version':'1.12.3.3'},
-   signal:controller.signal
-  });
-  if(response.status!==401&&response.status!==200)throw new Error('공식 서버 연결 확인 HTTP '+response.status);
- }catch(e){
-  throw new Error('공식 서버가 이 브라우저의 연결을 허용하지 않거나 연결 오류가 발생했습니다. '+e.message+' · Guest 모드는 계속 사용할 수 있습니다.');
- }finally{clearTimeout(timer)}
+  const init={method:'GET',mode:'cors',credentials:'omit',signal:controller.signal};
+  // Same native CORS mode and redirect behavior as the actual client.
+  // No credentials, proxy, forged Origin, or response contents are used.
+  if(withHeaders)init.headers={'Authorization':'','Content-Type':'application/json','PKR-Client-Version':'1.12.3.3'};
+  const response=await nativeFetch(ACCOUNT_CHECK_URL,init);
+  return {http:response.status};
+ }catch(e){return {error:e?.name==='AbortError'?'TIMEOUT':'Failed to fetch'}}
+ finally{clearTimeout(timer)}
 }
+function apiDiagnosticText(authorized,simple){
+ const first=authorized.http!==undefined?'HTTP '+authorized.http:authorized.error;
+ const second=simple?(simple.http!==undefined?'HTTP '+simple.http:simple.error):'불필요';
+ let advice='';
+ if(authorized.http===200||authorized.http===401)advice='인증용 요청이 서버에 도달했습니다. 실제 로그인은 별도 확인이 필요합니다.';
+ else if(authorized.http!==undefined)advice='서버가 요청에 응답했지만 예상한 인증 응답은 아닙니다. HTTP 상태를 공식 운영자에게 확인하세요.';
+ else if(simple?.http!==undefined)advice='기본 요청은 도달했지만 인증용 헤더가 포함된 요청이 실패했습니다. CORS 사전 요청 또는 헤더 제한을 확인해야 합니다.';
+ else advice='두 요청 모두 실패했습니다. 브라우저 네트워크/학교 필터, DNS 또는 서버 CORS 설정을 구분할 수 없습니다. 동일 웹 앱을 개인 네트워크에서도 확인하세요.';
+ return '인증용 요청: '+first+'\n기본 요청: '+second+'\n실제 Origin: '+location.origin+'\n'+advice;
+}
+async function diagnoseOnline(){
+ status.textContent='공식 서버 연결 확인 중… (계정 정보 전송 없음)';
+ const authorized=await checkApiRequest(true);
+ let simple=null;
+ if(authorized.http===undefined){status.textContent='일반 연결 비교 검사 중…';simple=await checkApiRequest(false)}
+ const report=apiDiagnosticText(authorized,simple);
+ errors.textContent=report;
+ return {ok:authorized.http===200||authorized.http===401,report};
+}
+async function probeOnline(){
+ const result=await diagnoseOnline();
+ if(!result.ok)throw new Error(result.report+'\nGuest 모드는 그대로 사용할 수 있습니다.');
+}
+connectCheck.addEventListener('click',async()=>{
+ disableButtons(true);
+ try{
+  const result=await diagnoseOnline();
+  status.textContent=result.ok?'공식 서버 연결 확인 성공 (로그인 성공은 아님)':'공식 서버 연결 실패 · 아래 진단 결과를 확인하세요.';
+ }finally{disableButtons(false)}
+});
 onlineInstall.addEventListener('click',async()=>{
  disableButtons(true);
  try{
