@@ -4,7 +4,7 @@ html,body{margin:0;background:#171b27;color:#eee;font:15px system-ui}
 #gasBoot h1{font-size:28px;margin:0 0 12px}#gasBoot p{color:#b7c4dd;max-width:640px;overflow-wrap:anywhere}
 #gasBoot button{background:#415b92;color:white;border:0;padding:12px;border-radius:8px;cursor:pointer}
 #gasBoot pre{white-space:pre-wrap;max-height:35vh;overflow:auto;text-align:left;font-size:12px}
-</style></head><body><div id="gasBoot"><h1>PokéRogue GAS</h1><small>v0.3.3 · Path Fix</small><p id="gasStatus">Drive에서 게임 데이터를 불러옵니다.</p><button id="gasStart">게임 시작</button><button id="gasInstall" style="margin-top:8px">Drive 게임 팩 설치</button><pre id="gasErrors"></pre></div><!-- Bundled parser: Acorn (MIT License)
+</style></head><body><div id="gasBoot"><h1>PokéRogue GAS</h1><small>v0.4.0 · Online Engine</small><p id="gasStatus">Drive에서 게임 데이터를 불러옵니다.</p><button id="gasStart">게임 시작 (Guest)</button><button id="gasOnline" style="margin-top:8px">온라인 로그인 모드</button><button id="gasOnlineInstall" style="margin-top:8px">온라인 엔진 설치</button><button id="gasInstall" style="margin-top:8px">Drive 게임 팩 설치</button><pre id="gasErrors"></pre></div><!-- Bundled parser: Acorn (MIT License)
 Copyright (C) 2012-2022 by various contributors (see AUTHORS)
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -681,7 +681,9 @@ function rpc(name,...args){return new Promise((resolve,reject)=>{queue.push(()=>
 function pump(){while(active<5&&queue.length)queue.shift()()}
 // Keep network requests deduplicated, even if the memory cache becomes full.
 const pendingPacks=new Map();
-let cacheKey='', diskPromise=null, localHits=0, driveHits=0;
+let cacheKey='', onlineCacheKey='', onlineEngineId='', diskPromise=null, localHits=0, driveHits=0;
+const ONLINE_OFFSET=100000;
+function packCacheKey(n){return (n>=ONLINE_OFFSET?onlineCacheKey:cacheKey)+':'+n}
 function disk(){
  if(!diskPromise)diskPromise=new Promise(resolve=>{
   try{
@@ -697,7 +699,7 @@ async function diskRead(n){
  try{
   const db=await disk();if(!db)return null;
   return await new Promise(resolve=>{
-   const tx=db.transaction('packs','readonly'), req=tx.objectStore('packs').get(cacheKey+':'+n);
+   const tx=db.transaction('packs','readonly'), req=tx.objectStore('packs').get(packCacheKey(n));
    req.onsuccess=()=>resolve(typeof req.result?.data==='string'?req.result.data:null);
    req.onerror=()=>resolve(null);
    tx.onabort=()=>resolve(null);
@@ -708,7 +710,7 @@ async function diskWrite(n,data){
  try{
   const db=await disk();if(!db)return;
   const tx=db.transaction('packs','readwrite'), s=tx.objectStore('packs');
-  s.put({key:cacheKey+':'+n,data,time:Date.now()});
+  s.put({key:packCacheKey(n),data,time:Date.now()});
   const count=s.count();
   count.onsuccess=()=>{let excess=count.result-64;if(excess<=0)return;
    const cursor=s.index('time').openCursor();
@@ -722,7 +724,7 @@ function getPack(n){
  if(pendingPacks.has(n))return pendingPacks.get(n);
  const job=(async()=>{
   let value=await diskRead(n);
-  if(value===null){value=await rpc('getPack',n);driveHits++;void diskWrite(n,value)}
+  if(value===null){value=n>=ONLINE_OFFSET?await rpc('getOnlinePack',onlineEngineId,n-ONLINE_OFFSET):await rpc('getPack',n);driveHits++;void diskWrite(n,value)}
   else localHits++;
   packs.set(n,value);while(packs.size>24)packs.delete(packs.keys().next().value);
   return value;
@@ -801,7 +803,7 @@ function noteUnmapped(input){
  recordAsset('팩 목록에 없음',p,detail);
 }
 function reportText(){
- const lines=['GAS v0.3.3 · Asset diagnostics','팩 파일 수: '+Object.keys(manifest?.files||{}).length,'경로 보정: '+resolvedAliases.size,'오류 종류: '+assetIssues.size,'캐시: '+localHits+' / Drive: '+driveHits,''];
+ const lines=['GAS v0.4.0 · Asset diagnostics','팩 파일 수: '+Object.keys(manifest?.files||{}).length,'경로 보정: '+resolvedAliases.size,'오류 종류: '+assetIssues.size,'캐시: '+localHits+' / Drive: '+driveHits,''];
  for(const {kind,path,detail,count} of assetIssues.values())lines.push('['+kind+'] '+path+(detail?' · '+detail:'')+' (×'+count+')');
  if(!assetIssues.size)lines.push('감지된 로딩 오류 없음');
  if(resolvedAliases.size){lines.push('','[경로 보정]');for(const [a,b] of resolvedAliases)lines.push(a+' → '+b)}
@@ -810,7 +812,7 @@ function reportText(){
 function updateAssetReport(){
  if(reportScheduled)return;
  reportScheduled=true;
- queueMicrotask(()=>{reportScheduled=false;if(assetBadge)assetBadge.textContent='GAS v0.3.3 · 진단 '+assetIssues.size;if(assetOutput&&assetPanel?.open)assetOutput.value=reportText()});
+ queueMicrotask(()=>{reportScheduled=false;if(assetBadge)assetBadge.textContent='GAS v0.4.0 · 진단 '+assetIssues.size;if(assetOutput&&assetPanel?.open)assetOutput.value=reportText()});
 }
 function installAssetDiagnostics(){
  if(assetBadge)return;
@@ -988,7 +990,8 @@ function installBridge(){
  return prepareShell;
 }
 
-async function run(){start.disabled=true;status.textContent='파일 목록 확인 중…';const info=await rpc('getManifestInfo');cacheKey=info.cacheKey;manifest=JSON.parse(info.manifest);if(manifest.format!==1||!manifest.entry)throw new Error('지원되지 않는 게임 팩');
+async function run(onlineInfo=null){disableButtons(true);status.textContent='파일 목록 확인 중…';const info=await rpc('getManifestInfo');cacheKey=info.cacheKey;manifest=JSON.parse(info.manifest);if(manifest.format!==1||!manifest.entry)throw new Error('지원되지 않는 게임 팩');
+ if(onlineInfo)applyOnlineManifest(onlineInfo);
  status.textContent='모듈 경로 분석기 준비 중…';await loadModuleParser();initModulePaths();initAssetPaths();
  const imports={};let done=0;const modules=manifest.modules;
  // Fetch independent engine packs concurrently; the RPC queue caps concurrency at five.
@@ -998,9 +1001,60 @@ async function run(){start.disabled=true;status.textContent='파일 목록 확�
  for(const el of shell.head.querySelectorAll('style')){const s=document.createElement('style');s.textContent=await css(el.textContent,'index.html');document.head.append(s)}
  for(const p of manifest.css){const s=document.createElement('style');s.textContent=await css(await text(p),p);document.head.append(s)}
  shell.body.querySelectorAll('script').forEach(e=>e.remove());for(const child of [...shell.body.children]){await prepareShell(child);document.body.insertBefore(document.importNode(child,true),boot)}
- status.textContent='원본 게임 시작 중…';await import(imports['pr-gas/'+manifest.entry]);boot.remove();installAssetDiagnostics()
+ status.textContent=onlineInfo?'온라인 게임 시작 중…':'원본 게임 시작 중…';await import(imports['pr-gas/'+manifest.entry]);boot.remove();installAssetDiagnostics()
 }
-const install=document.getElementById('gasInstall');install.addEventListener('click',async()=>{install.disabled=true;start.disabled=true;try{status.textContent='Drive 게임 팩 설치 중…';for(;;){const r=await rpc('installNext');status.textContent='설치 '+r.part+'/'+r.total+' · 다음 팩 처리 중…';if(r.done){status.textContent='설치 완료. 게임 시작을 누르세요.';break}}}catch(e){log(e);status.textContent='설치 중단: '+e.message}finally{install.disabled=false;start.disabled=false}});
+
+const onlineButton=document.getElementById('gasOnline'),onlineInstall=document.getElementById('gasOnlineInstall'),install=document.getElementById('gasInstall');
+const buttons=[start,onlineButton,onlineInstall,install];
+function disableButtons(value){for(const b of buttons)b.disabled=value}
+function applyOnlineManifest(info){
+ const meta=JSON.parse(info.manifest);
+ if(meta.format!==1||!Array.isArray(meta.modules)||!meta.modules.includes(meta.entry)||!meta.files||meta.server!=='https://api.pokerogue.net'||!(/^[a-f0-9]{16}$/.test(meta.id)))throw new Error('온라인 엔진 목록 오류');
+ onlineEngineId=meta.id;onlineCacheKey=info.cacheKey;
+ const newFiles=Object.create(null);
+ for(const [p,rec] of Object.entries(meta.files)){
+  newFiles[p]={...rec,parts:rec.parts.map(([n,o,l])=>[n+ONLINE_OFFSET,o,l])};
+ }
+ manifest={...manifest,files:{...manifest.files,...newFiles},entry:meta.entry,modules:meta.modules,css:meta.css};
+}
+async function probeOnline(){
+ status.textContent='공식 서버 연결 확인 중… (로그인 정보 전송 없음)';
+ const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),12000);
+ try{
+  // Use the browser's actual origin and normal CORS. No server proxy or credential forwarding.
+  const response=await nativeFetch('https://api.pokerogue.net/account/info',{
+   method:'GET',mode:'cors',credentials:'omit',cache:'no-store',redirect:'error',
+   headers:{'Authorization':'','Content-Type':'application/json','PKR-Client-Version':'1.12.3.3'},
+   signal:controller.signal
+  });
+  if(response.status!==401&&response.status!==200)throw new Error('공식 서버 연결 확인 HTTP '+response.status);
+ }catch(e){
+  throw new Error('공식 서버가 이 브라우저의 연결을 허용하지 않거나 연결 오류가 발생했습니다. '+e.message+' · Guest 모드는 계속 사용할 수 있습니다.');
+ }finally{clearTimeout(timer)}
+}
+onlineInstall.addEventListener('click',async()=>{
+ disableButtons(true);
+ try{
+  status.textContent='온라인 엔진 설치 중… 기존 게임 팩은 유지됩니다.';
+  const r=await rpc('installOnlineEngine');
+  status.textContent='온라인 엔진 설치 완료 · '+r.packs+'개 팩. 온라인 로그인 모드를 누르세요.';
+ }catch(e){log(e);status.textContent='온라인 설치 실패: '+e.message}
+ finally{disableButtons(false)}
+});
+onlineButton.addEventListener('click',async()=>{
+ disableButtons(true);
+ let loading=false;
+ try{
+  status.textContent='온라인 엔진 확인 중…';
+  const info=await rpc('getOnlineEngineInfo');
+  await probeOnline();
+  loading=true;
+  await run(info);
+ }catch(e){log(e);status.textContent='온라인 시작 실패: '+e.message+(loading?' · 새로고침 후 다시 시작하세요.':'')}
+ finally{if(!loading)disableButtons(false)}
+});
+
+install.addEventListener('click',async()=>{disableButtons(true);try{status.textContent='Drive 게임 팩 설치 중…';for(;;){const r=await rpc('installNext');status.textContent='설치 '+r.part+'/'+r.total+' · 다음 팩 처리 중…';if(r.done){status.textContent='설치 완료. 게임 시작을 누르세요.';break}}}catch(e){log(e);status.textContent='설치 중단: '+e.message}finally{disableButtons(false)}});
 start.addEventListener('click',()=>run().catch(e=>{log(e);status.textContent='시작 실패. 아래 오류를 확인한 뒤 페이지를 새로고침하세요.'}));
 window.addEventListener('error',e=>log(e.error||e.message));window.addEventListener('unhandledrejection',e=>log(e.reason));
 })();

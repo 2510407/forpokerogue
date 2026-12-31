@@ -1,0 +1,27 @@
+name: Build authorized online engine only
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/online-engine.yml'
+      - 'gas-online/**'
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build pinned source only (no asset submodule)
+        run: bash gas-online/build.sh
+      - name: Upload engine-only overlay
+        uses: actions/upload-artifact@v4
+        with:
+          name: GAS-online-engine
+          path: output-online/
+          compression-level: 6
+          retention-days: 14
