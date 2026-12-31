@@ -4,7 +4,11 @@ html,body{margin:0;background:#171b27;color:#eee;font:15px system-ui}
 #gasBoot h1{font-size:28px;margin:0 0 12px}#gasBoot p{color:#b7c4dd;max-width:640px;overflow-wrap:anywhere}
 #gasBoot button{background:#415b92;color:white;border:0;padding:12px;border-radius:8px;cursor:pointer}
 #gasBoot pre{white-space:pre-wrap;max-height:35vh;overflow:auto;text-align:left;font-size:12px}
-</style></head><body><div id="gasBoot"><h1>PokéRogue GAS</h1><small>v0.4.1 · Online Diagnostics</small><p id="gasStatus">Drive에서 게임 데이터를 불러옵니다.</p><button id="gasStart">게임 시작 (Guest)</button><button id="gasOnline" style="margin-top:8px">온라인 로그인 모드</button><button id="gasOnlineInstall" style="margin-top:8px">온라인 엔진 설치</button><button id="gasConnectCheck" style="margin-top:8px">공식 서버 연결 진단</button><button id="gasInstall" style="margin-top:8px">Drive 게임 팩 설치</button><pre id="gasErrors"></pre></div><!-- Bundled parser: Acorn (MIT License)
+
+#cloudPanel{margin:12px 0;padding:14px;max-width:540px;text-align:left;border:1px solid #485969;border-radius:12px;background:#202b38}
+#cloudForm:not([hidden]){display:grid;gap:8px}#cloudPanel label{font-size:13px;color:#bccbdd}#cloudPanel input{box-sizing:border-box;width:100%;padding:10px;color:#f0f6fc;background:#111b26;border:1px solid #5e6b7b;border-radius:6px;font:inherit}#cloudPreview button{margin:5px 5px 0 0}
+#cloudHud{position:fixed;bottom:8px;left:8px;z-index:2147483646;display:flex;flex-wrap:wrap;align-items:center;gap:5px;max-width:calc(100% - 16px);padding:6px;border:1px solid #456b6f;background:#13272aee;color:#d8efed;border-radius:6px;font:12px system-ui}#cloudHud button{font:12px system-ui;color:#e8f3f2;background:#285a59;border:1px solid #537574;border-radius:4px;padding:5px;cursor:pointer}#cloudHud button:disabled{opacity:.45;cursor:default}
+</style></head><body><div id="gasBoot"><h1>PokéRogue GAS</h1><small>v0.5.0 · Private Cloud</small><p id="gasStatus">Drive에서 게임 데이터를 불러옵니다.</p><button id="gasStart">게임 시작 (Guest)</button><button id="gasCloud" style="margin-top:8px;background:#236b62">기존 Trainer 계정 로그인</button><section id="cloudPanel" hidden><form id="cloudForm"><label for="cloudId">Trainer ID 또는 이전 이메일</label><input id="cloudId" autocomplete="username" required><label for="cloudPassword">비밀번호</label><input id="cloudPassword" type="password" autocomplete="current-password" required><button type="submit">기존 계정 로그인</button></form><p id="cloudMessage" role="status"></p><div id="cloudPreview" hidden><p>복원 확인 후 게임 안에서 클라우드 동기화를 켤 수 있습니다. 기존 저장본은 지금 변경되지 않습니다.</p><button id="cloudLaunch">기존 세이브로 시작</button><button id="cloudBackup" hidden>원본 백업 다운로드</button></div></section><button id="gasOnline" style="margin-top:8px">온라인 로그인 모드</button><button id="gasOnlineInstall" style="margin-top:8px">온라인 엔진 설치</button><button id="gasConnectCheck" style="margin-top:8px">공식 서버 연결 진단</button><button id="gasInstall" style="margin-top:8px">Drive 게임 팩 설치</button><pre id="gasErrors"></pre></div><!-- Bundled parser: Acorn (MIT License)
 Copyright (C) 2012-2022 by various contributors (see AUTHORS)
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -1006,7 +1010,7 @@ async function run(onlineInfo=null){disableButtons(true);status.textContent='파
 
 const onlineButton=document.getElementById('gasOnline'),onlineInstall=document.getElementById('gasOnlineInstall'),install=document.getElementById('gasInstall');
 const connectCheck=document.getElementById('gasConnectCheck');
-const buttons=[start,onlineButton,onlineInstall,connectCheck,install];
+const buttons=[start,onlineButton,onlineInstall,connectCheck,install,document.getElementById('gasCloud')];
 function disableButtons(value){for(const b of buttons)b.disabled=value}
 function applyOnlineManifest(info){
  const meta=JSON.parse(info.manifest);
@@ -1085,6 +1089,189 @@ onlineButton.addEventListener('click',async()=>{
 
 install.addEventListener('click',async()=>{disableButtons(true);try{status.textContent='Drive 게임 팩 설치 중…';for(;;){const r=await rpc('installNext');status.textContent='설치 '+r.part+'/'+r.total+' · 다음 팩 처리 중…';if(r.done){status.textContent='설치 완료. 게임 시작을 누르세요.';break}}}catch(e){log(e);status.textContent='설치 중단: '+e.message}finally{disableButtons(false)}});
 start.addEventListener('click',()=>run().catch(e=>{log(e);status.textContent='시작 실패. 아래 오류를 확인한 뒤 페이지를 새로고침하세요.'}));
+
+/* Existing account bridge. No game code or assets are modified. */
+const cloudButton=document.getElementById('gasCloud');
+const cloudPanel=document.getElementById('cloudPanel');
+const cloudForm=document.getElementById('cloudForm');
+const cloudId=document.getElementById('cloudId');
+const cloudPassword=document.getElementById('cloudPassword');
+const cloudMessage=document.getElementById('cloudMessage');
+const cloudPreview=document.getElementById('cloudPreview');
+const cloudLaunch=document.getElementById('cloudLaunch');
+const cloudBackup=document.getElementById('cloudBackup');
+let cloudState=null;
+const CLOUD_MAX_RAW=16*1024*1024,CLOUD_MAX_B64=2*1024*1024;
+function cloudKey(k){
+ return ['prLang','settings','tutorials','seenDialogues','runHistoryData','mappingConfigs','settingsGamepad','touchControlPositionsLandscape','touchControlPositionsPortrait','daily'].includes(k) ||
+  /^(?:data|sessionData[0-4]?|runHistoryData)(?:_.+)?$/.test(k)||k.startsWith('starterPrefs_')||k.startsWith('touchControl/');
+}
+function cloudSorted(data){
+ const out=Object.create(null);
+ for(const k of Object.keys(data).sort())if(cloudKey(k)&&typeof data[k]==='string')out[k]=data[k];
+ return JSON.stringify(out);
+}
+function cloudBase64(bytes){
+ let s='';for(let i=0;i<bytes.length;i+=16384)s+=String.fromCharCode(...bytes.subarray(i,i+16384));
+ return btoa(s);
+}
+async function cloudDigest(bytes){
+ const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+ return [...hash].map(n=>n.toString(16).padStart(2,'0')).join('');
+}
+async function cloudUnpack(blob,sha){
+ if(!blob&&!sha)return Object.create(null);
+ if(typeof blob!=='string'||blob.length>CLOUD_MAX_B64||typeof sha!=='string'||!/^[a-f0-9]{64}$/.test(sha))throw new Error('저장본 압축 형식 오류');
+ const input=Uint8Array.from(atob(blob),c=>c.charCodeAt(0));
+ const reader=new Blob([input]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+ const chunks=[];let total=0;
+ try{for(;;){const {value,done}=await reader.read();if(done)break;total+=value.byteLength;if(total>CLOUD_MAX_RAW){await reader.cancel();throw new Error('원본 세이브가 16MB를 초과합니다.')}chunks.push(value)}}
+ finally{reader.releaseLock()}
+ const bytes=new Uint8Array(total);let p=0;for(const c of chunks){bytes.set(c,p);p+=c.byteLength}
+ if(await cloudDigest(bytes)!==sha)throw new Error('저장본 해시 불일치');
+ const parsed=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+ if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||Object.entries(parsed).some(([k,v])=>typeof v!=='string'))throw new Error('세이브 데이터 형식 오류');
+ return parsed;
+}
+async function cloudPack(json){
+ const raw=new TextEncoder().encode(json);
+ if(raw.byteLength>CLOUD_MAX_RAW)throw new Error('세이브 원본이 16MB를 초과합니다.');
+ const zipped=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+ const blob=cloudBase64(zipped);
+ if(blob.length>CLOUD_MAX_B64)throw new Error('압축 세이브가 2MB를 초과합니다.');
+ return {blob,sha:await cloudDigest(raw)};
+}
+function cloudDownload(data,filename){
+ const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+ const a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+}
+function cloudValidateSnapshot(data){
+ const keys=Object.keys(data);
+ if(!keys.length)return true;
+ const validKey=Object.hasOwn(data,'data_Guest')?'data_Guest':Object.hasOwn(data,'data')?'data':null;
+ if(!validKey){
+  if(keys.some(k=>/^data_|^sessionData/.test(k)))throw new Error('현재 Guest 엔진과 다른 세이브 키입니다. 원본 백업은 다운로드할 수 있지만 자동 변환하지 않습니다.');
+  return true;
+ }
+ let obj;
+ try{obj=JSON.parse(decodeURIComponent(atob(data[validKey])))}catch(_){throw new Error('현재 엔진이 읽을 수 없는 시스템 저장 형식입니다. 원본 유지.')}
+ if(!obj||typeof obj!=='object'||Array.isArray(obj))throw new Error('시스템 저장 구조 오류');
+ return true;
+}
+// Each signed-in run uses isolated, in-memory storage; guest/browser data is never cleared.
+// A proxy supports Storage methods, direct properties, enumeration, and hasOwn.
+function cloudStorage(snapshot){
+ const initial=Object.entries(snapshot).filter(([k,v])=>cloudKey(k)&&typeof v==='string');
+ const values=new Map(initial);
+ const methods={
+  getItem:k=>values.has(String(k))?values.get(String(k)):null,
+  setItem:(k,v)=>{values.set(String(k),String(v))},
+  removeItem:k=>{values.delete(String(k))},
+  clear:()=>{values.clear()},
+  key:i=>[...values.keys()][Number(i)]??null
+ };
+ const view=new Proxy(Object.create(null),{
+  get:(_,k)=>k==='length'?values.size:k===Symbol.toStringTag?'Storage':typeof k==='string'&&Object.hasOwn(methods,k)?methods[k]:values.get(k),
+  set:(_,k,v)=>{if(typeof k==='string')values.set(k,String(v));return true},
+  deleteProperty:(_,k)=>{values.delete(k);return true},
+  has:(_,k)=>values.has(k)||k==='length'||Object.hasOwn(methods,k),
+  ownKeys:()=>[...values.keys()],
+  getOwnPropertyDescriptor:(_,k)=>values.has(k)?{value:values.get(k),writable:true,enumerable:true,configurable:true}:undefined
+ });
+ Object.defineProperty(window,'localStorage',{configurable:true,get:()=>view});
+ if(window.localStorage!==view)throw new Error('계정별 저장 공간을 분리하지 못했습니다.');
+ return ()=>Object.fromEntries([...values].filter(([k,v])=>cloudKey(k)&&typeof v==='string'));
+}
+async function cloudRenew(s){
+ if(Date.now()<s.expiresAt-90000)return;
+ const next=await rpc('cloudRefresh',s.session.refresh);
+ if(next.uid!==s.session.uid)throw new Error('인증 계정이 변경되었습니다. 다시 로그인하세요.');
+ s.session=next;s.expiresAt=Date.now()+next.expires*1000;
+}
+function cloudHud(s,snapshot){
+ const hud=document.createElement('div');hud.id='cloudHud';
+ const info=document.createElement('span'),toggle=document.createElement('button'),save=document.createElement('button'),backup=document.createElement('button');
+ info.textContent=s.trainer+' · 원본 보호 모드';toggle.textContent='클라우드 동기화 켜기';save.textContent='지금 저장';save.disabled=true;backup.textContent='현재 세이브 백업';
+ hud.append(info,toggle,save,backup);document.body.append(hud);
+ let enabled=false,busy=false,stopped=false,last=cloudSorted(s.data),revision=s.row.revision;
+ function message(msg){info.textContent=s.trainer+' · '+msg}
+ async function sync(){
+  if(!enabled||busy||stopped)return;
+  // Unknown old keys are preserved, rather than silently discarded by a newer game.
+  const current=Object.create(null);
+  for(const [k,v] of Object.entries(s.data))if(!cloudKey(k))current[k]=v;
+  Object.assign(current,snapshot());
+  // Refuse a blank system overwrite or a newly reset/unreadable system.
+  const hadSystem=Object.hasOwn(s.data,'data_Guest')||Object.hasOwn(s.data,'data');
+  if(hadSystem&&!Object.hasOwn(current,'data_Guest')&&!Object.hasOwn(current,'data')){
+   enabled=false;stopped=true;save.disabled=true;toggle.disabled=true;message('시스템 저장본 누락 · 동기화 중지');return;
+  }
+  const comparison=cloudSorted(current);
+  if(comparison===last){message('변경 없음 · r'+revision);return}
+  if(!Object.keys(current).length)return;
+  busy=true;save.disabled=true;toggle.disabled=true;message('저장 중…');
+  try{
+   cloudValidateSnapshot(current);
+   const ordered=Object.create(null);for(const k of Object.keys(current).sort())ordered[k]=current[k];
+   const packed=await cloudPack(JSON.stringify(ordered));
+   await cloudRenew(s);
+   const result=await rpc('cloudSave',s.session.access,packed.blob,packed.sha,revision);
+   revision=result.revision;last=comparison;
+   message('저장 완료 · r'+revision+' · '+new Date().toLocaleTimeString());
+  }catch(e){
+   // No automatic retries on ambiguous writes or revision conflicts.
+   stopped=true;enabled=false;message('저장 중지: '+e.message+' · 백업 후 새로고침');
+  }finally{busy=false;save.disabled=!enabled||stopped;toggle.disabled=stopped}
+ }
+ toggle.onclick=()=>{
+  if(stopped)return;
+  if(enabled){enabled=false;save.disabled=true;toggle.textContent='클라우드 동기화 켜기';message('동기화 일시정지');return}
+  if(s.recovered){message('이전 백업으로 복구된 계정은 원본에 쓰지 않습니다.');return}
+  if(!confirm('현재 게임에서 기존 세이브가 정상 복원되었는지 확인했나요? 동기화를 켜면 이후 변경 내용을 기존 Supabase 계정에 저장합니다. 구버전 전용 기능은 호환되지 않을 수 있습니다.'))return;
+  enabled=true;toggle.textContent='동기화 끄기';save.disabled=false;message('동기화 활성화 · r'+revision);void sync();
+ };
+ save.onclick=()=>void sync();backup.onclick=()=>cloudDownload({...Object.fromEntries(Object.entries(s.data).filter(([k])=>!cloudKey(k))),...snapshot()},'current-cloud-save.json');
+ setInterval(()=>void sync(),20000);
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')void sync()});
+ window.addEventListener('beforeunload',e=>{if(cloudSorted(snapshot())!==last){e.preventDefault();e.returnValue=''}});
+ if(s.recovered){toggle.disabled=true;message('이전 백업 복구 · 원본 쓰기 금지')}
+}
+cloudButton.addEventListener('click',()=>{
+ cloudPanel.hidden=!cloudPanel.hidden;
+ if(!cloudPanel.hidden)cloudId.focus();
+});
+cloudForm.addEventListener('submit',async ev=>{
+ ev.preventDefault();if(cloudState)return;
+ const id=cloudId.value,pw=cloudPassword.value;
+ cloudPassword.value='';disableButtons(true);cloudForm.querySelector('button').disabled=true;
+ cloudMessage.textContent='기존 계정 인증 및 저장본 확인 중…';
+ try{
+  if(!window.DecompressionStream||!window.CompressionStream||!crypto.subtle)throw new Error('현재 브라우저의 저장 압축 기능을 지원하지 않습니다.');
+  const result=await rpc('cloudLogin',id,pw);
+  let data,recovered=false;
+  try{data=await cloudUnpack(result.row.blob,result.row.sha)}
+  catch(e){if(!result.row.previousBlob)throw e;data=await cloudUnpack(result.row.previousBlob,result.row.previousSha);recovered=true}
+  cloudState={...result,data,recovered,expiresAt:Date.now()+result.session.expires*1000};
+  cloudBackup.hidden=false;
+  cloudPreview.hidden=false;
+  cloudMessage.textContent=result.trainer+' · 기존 저장본 '+Object.keys(data).length+'개 · r'+result.row.revision+(recovered?' · 이전 백업 복구 (쓰기 금지)':' · 해시 검증 완료');
+  try{cloudValidateSnapshot(data);cloudLaunch.disabled=false}catch(e){cloudLaunch.disabled=true;cloudMessage.textContent+=' · '+e.message}
+  cloudForm.hidden=true;
+ }catch(e){cloudMessage.textContent='로그인/복원 실패: '+e.message}
+ finally{disableButtons(false);cloudForm.querySelector('button').disabled=false}
+});
+cloudBackup.onclick=()=>{if(cloudState)cloudDownload(cloudState.data,'original-cloud-save.json')};
+cloudLaunch.onclick=async()=>{
+ if(!cloudState||cloudLaunch.disabled)return;
+ const s=cloudState;
+ cloudLaunch.disabled=true;disableButtons(true);
+ try{
+  const snapshot=cloudStorage(s.data);
+  await run();
+  cloudHud(s,snapshot);
+ }catch(e){status.textContent='클라우드 게임 시작 실패: '+e.message+' · 새로고침하세요.';log(e)}
+};
+
 window.addEventListener('error',e=>log(e.error||e.message));window.addEventListener('unhandledrejection',e=>log(e.reason));
 })();
 </script></body></html>
